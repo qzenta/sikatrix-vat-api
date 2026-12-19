@@ -237,22 +237,85 @@ export class VATCalculator {
    * Map calculation to SARS VAT 201 boxes
    */
   mapToVAT201(calculation: VATCalculation): VAT201FieldSet {
+    // Field numbers per SARS GEN-ELEC-04-G01 rev 11 (12 May 2025), docs/VAT201-FIELD-MAP.md.
+    // Each field is rounded to cents on its own, because each is entered separately on
+    // the return; totals (13, 19, 20) are summed from the rounded fields.
+    const r = (n: number | Decimal) => new Decimal(n).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    // Transaction amounts are VAT-exclusive; fields 1 and 1A are VAT-inclusive.
+    const field1 = r(new Decimal(calculation.totalSupplies).plus(calculation.totalSuppliesVAT));
+    const field1A = r(0); // no sale-of-capital-goods transaction type yet
+    const field2 = r(0); // zero-rated supplies other than exported goods: not modelled separately
+    const field2A = r(calculation.totalExports); // EXPORT is treated as exported goods
+    const field3 = r(calculation.exemptSupplies);
+    const field4 = r(calculation.totalSuppliesVAT);
+    const field4A = r(0);
+    const zero = r(0);
+    const field13 = field4.plus(field4A).plus(zero).plus(zero).plus(zero);
+
+    const field14 = r(calculation.capitalGoodsVAT ?? 0);
+    const field14A = r(0); // IMPORT is treated as other goods (15A); capital imports not modelled
+    const field15 = r(calculation.totalAcquisitionsVAT);
+    const field15A = r(calculation.totalImportsVAT);
+    const field16 = r(0);
+    // The engine nets bad debt relief against output tax internally; on the VAT201 it is
+    // claimed as input tax in field 17, so field 13 carries the full output tax.
+    const field17 = r(calculation.badDebtAllowance);
+    const field18 = r(calculation.vatRecoveryAdjustment);
+    const field19 = field14.plus(field14A).plus(field15).plus(field15A).plus(field16).plus(field17).plus(field18);
+    const field20 = field13.minus(field19);
+
+    const n = (d: Decimal) => parseFloat(d.toFixed(2));
     return {
-      box1: calculation.totalSupplies, // Taxable supplies
-      box2: calculation.exemptSupplies, // Exempt supplies
-      box3: calculation.totalSuppliesVAT, // VAT on taxable supplies
-      box4: calculation.totalAcquisitionsVAT, // Tax on acquisitions
-      box5: calculation.vatRecoverable, // VAT recovery
-      box6: 0, // Previous period VAT owed
-      box7: calculation.netVAT, // Net VAT payable
-      box8: calculation.totalImports, // Imports
-      box9: calculation.totalExports, // Exports
-      box10: calculation.capitalGoods, // Capital goods
-      box11: calculation.badDebtAllowance, // Bad debt allowance
-      box12: calculation.vatRecoveryAdjustment, // Adjustments
-      box13: calculation.totalExports, // Zero-rated supplies
-      box14: calculation.totalSupplies + calculation.totalExports + calculation.exemptSupplies // Total supplies
+      field1: n(field1), field1A: n(field1A), field2: n(field2), field2A: n(field2A), field3: n(field3),
+      field4: n(field4), field4A: n(field4A),
+      field5: 0, field6: 0, field7: 0, field8: 0, field9: 0, field10: 0, field11: 0, field12: 0,
+      field13: n(field13),
+      field14: n(field14), field14A: n(field14A), field15: n(field15), field15A: n(field15A),
+      field16: n(field16), field17: n(field17), field18: n(field18),
+      field19: n(field19), field20: n(field20)
     };
+  }
+
+  /**
+   * Pre-submission checks on a VAT201 field set: the arithmetic SARS applies, plus
+   * things a reviewer should look at before the return is filed. Errors mean the
+   * field set should not be filed as is; warnings are review points.
+   */
+  checkVAT201Fields(fields: VAT201FieldSet, calculation?: VATCalculation): { errors: string[]; warnings: string[] } {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    const d = (n: number) => new Decimal(n);
+    const cents = (a: Decimal, b: Decimal) => a.minus(b).abs().greaterThan(0.01);
+
+    const sum13 = d(fields.field4).plus(fields.field4A).plus(fields.field9).plus(fields.field11).plus(fields.field12);
+    if (cents(sum13, d(fields.field13))) errors.push(`Field 13 (${fields.field13}) must equal fields 4 + 4A + 9 + 11 + 12 (${sum13.toFixed(2)})`);
+    const sum19 = d(fields.field14).plus(fields.field14A).plus(fields.field15).plus(fields.field15A)
+      .plus(fields.field16).plus(fields.field17).plus(fields.field18);
+    if (cents(sum19, d(fields.field19))) errors.push(`Field 19 (${fields.field19}) must equal fields 14 + 14A + 15 + 15A + 16 + 17 + 18 (${sum19.toFixed(2)})`);
+    const net = d(fields.field13).minus(fields.field19);
+    if (cents(net, d(fields.field20))) errors.push(`Field 20 (${fields.field20}) must equal field 13 - field 19 (${net.toFixed(2)})`);
+
+    // SARS derives fields 4 and 4A as the VAT fraction 15/115 of the VAT-inclusive amount.
+    const fraction = (x: number) => d(x).times(15).dividedBy(115);
+    if (d(fields.field4).minus(fraction(fields.field1)).abs().greaterThan(1)) {
+      warnings.push(`Field 4 (${fields.field4}) differs from field 1 x 15/115 (${fraction(fields.field1).toFixed(2)}) by more than R1; check for zero-rated or exempt sales captured as standard-rated`);
+    }
+    if (d(fields.field4A).minus(fraction(fields.field1A)).abs().greaterThan(1)) {
+      warnings.push(`Field 4A (${fields.field4A}) differs from field 1A x 15/115 by more than R1`);
+    }
+    if (fields.field2A > 0) warnings.push('Field 2A (exported goods) is completed: a customs code is mandatory and export documents must be held');
+    if (fields.field14A > 0 || fields.field15A > 0) warnings.push('Field 14A or 15A (imports) is completed: a customs code is mandatory and the customs release documents must be held');
+    if (fields.field17 > 0) warnings.push('Field 17 (bad debts) is completed: bad debt relief applies only to vendors on the invoice basis');
+    if (fields.field20 < 0) warnings.push('Field 20 is negative: this is a refund claim, which SARS may verify before paying out');
+
+    if (calculation) {
+      const engineNet = d(calculation.netVAT);
+      if (cents(engineNet, d(fields.field20))) {
+        errors.push(`Field 20 (${fields.field20}) does not agree with the calculated net VAT (${calculation.netVAT})`);
+      }
+    }
+    return { errors, warnings };
   }
 
   /**
