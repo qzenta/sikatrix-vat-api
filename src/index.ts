@@ -119,7 +119,7 @@ app.post('/validate', async (c) => {
     // Cross-transaction checks: duplicate IDs, dates outside the stated period.
     // These can't be expressed in the per-field Zod schema since they depend on
     // the whole transaction set and the period string together.
-    const setIssues = validateTransactionSet(validated.transactions, validated.period);
+    const setIssues = validateTransactionSet(validated.transactions, validated.period, validated.vatCategory);
     for (const issue of setIssues) {
       errors.push(issue.message);
     }

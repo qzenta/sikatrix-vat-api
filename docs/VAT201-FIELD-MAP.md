@@ -31,7 +31,7 @@ Fields 21 to 38 (diesel refund) are not modelled.
 Each field is rounded to cents on its own; totals are summed from the rounded fields.
 
 ## Known gaps before this is sold
-- Tax periods: the API accepts calendar quarters only (YYYY-QN). SARS VAT periods follow the vendor's category (for example two-monthly or monthly), so the period model needs changing.
+- Tax periods: fixed. /validate now takes the SARS tax period YYYYMM with the vendor's VAT category (A, B, C, D, E). Calendar quarters (YYYY-QN) are still accepted for old callers.
 - No split between field 2 (zero-rated other) and 2A (exported goods), or 14A/15A (capital vs other imports): new transaction types needed.
 - Fields 1A, 5 to 12 and 16 are not modelled.
 - ADJUSTMENT transactions are still excluded from all totals.

@@ -97,7 +97,9 @@ export const VAT201FieldSetSchema = z.object({
 });
 
 export const ValidateRequestSchema = z.object({
-  period: z.string().regex(/^\d{4}-Q[1-4]$/),
+  // SARS tax period YYYYMM (with vatCategory), or legacy calendar quarter YYYY-QN.
+  period: z.string().regex(/^(\d{4}(0[1-9]|1[0-2])|\d{4}-Q[1-4])$/),
+  vatCategory: z.enum(['A', 'B', 'C', 'D', 'E']).optional(),
   transactions: z.array(TransactionSchema),
   x402PaymentHandle: z.string().optional()
 });

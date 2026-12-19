@@ -495,6 +495,42 @@ describe('periodBoundary', () => {
   });
 });
 
+describe('periodBoundary — SARS tax periods by VAT category', () => {
+  it('Category B 202606 covers 1 May to 30 June 2026 (the Steelbuild golden-case period)', () => {
+    expect(periodBoundary('202606', 'B')).toEqual({
+      start: new Date(Date.UTC(2026, 4, 1)),
+      end: new Date(Date.UTC(2026, 6, 1))
+    });
+  });
+  it('Category A 202601 covers 1 December 2025 to 31 January 2026', () => {
+    expect(periodBoundary('202601', 'A')).toEqual({
+      start: new Date(Date.UTC(2025, 11, 1)),
+      end: new Date(Date.UTC(2026, 1, 1))
+    });
+  });
+  it('Category C is one month, D six months, E twelve months', () => {
+    expect(periodBoundary('202611', 'C').start).toEqual(new Date(Date.UTC(2026, 10, 1)));
+    expect(periodBoundary('202608', 'D').start).toEqual(new Date(Date.UTC(2026, 2, 1)));
+    expect(periodBoundary('202602', 'E').start).toEqual(new Date(Date.UTC(2025, 2, 1)));
+  });
+  it('rejects a Category A period ending in an even month and B in an odd month', () => {
+    expect(() => periodBoundary('202606', 'A')).toThrow(/odd months/);
+    expect(() => periodBoundary('202605', 'B')).toThrow(/even months/);
+  });
+  it('requires a category for a YYYYMM period', () => {
+    expect(() => periodBoundary('202606')).toThrow(/VAT category/);
+  });
+  it('validateTransactionSet flags a transaction outside a Category B period and reports a period/category clash', () => {
+    const inside = makeTx({ type: TransactionType.TAXABLE_SALE, amount: 100, vatAmount: 15, date: new Date('2026-05-31T00:00:00Z') });
+    const outside = makeTx({ type: TransactionType.TAXABLE_SALE, amount: 100, vatAmount: 15, date: new Date('2026-04-30T00:00:00Z') });
+    const issues = validateTransactionSet([inside, outside], '202606', 'B');
+    expect(issues).toHaveLength(1);
+    expect(issues[0].transactionId).toBe(outside.id);
+    const clash = validateTransactionSet([inside], '202606', 'A');
+    expect(clash[0].message).toMatch(/odd months/);
+  });
+});
+
 describe('validateTransactionSet', () => {
   it('returns no issues for a clean, in-period, unique-ID transaction set', () => {
     const transactions: Transaction[] = [

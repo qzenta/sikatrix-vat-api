@@ -6,10 +6,43 @@ import { Transaction, TransactionType, VATCalculation, VAT201FieldSet } from '..
  * like "2026-Q3". SARS VAT periods are calendar quarters: Q1 = Jan-Mar,
  * Q2 = Apr-Jun, Q3 = Jul-Sep, Q4 = Oct-Dec.
  */
-export function periodBoundary(period: string): { start: Date; end: Date } {
+export type VATCategory = 'A' | 'B' | 'C' | 'D' | 'E';
+
+/** Months in one tax period per SARS VAT category ("Tax periods for VAT vendors", sars.gov.za, read 19 Dec 2026). */
+const CATEGORY_MONTHS: Record<VATCategory, number> = { A: 2, B: 2, C: 1, D: 6, E: 12 };
+
+/**
+ * Compute the [start, end) boundary for a filing period. Two forms are accepted:
+ * - "YYYYMM" with a SARS VAT category: the SARS tax period, named by the month it
+ *   ends in (e.g. "202606" for a Category B vendor = 1 May to 30 June 2026).
+ *   Category A periods end in odd months and Category B in even months; C is monthly;
+ *   D (six-monthly) and E (twelve-monthly) end in the month SARS approved for the
+ *   vendor, so their end month is not checked here.
+ * - "YYYY-QN" (legacy, calendar quarter): kept for existing callers. SARS does not
+ *   use calendar quarters as VAT tax periods.
+ */
+export function periodBoundary(period: string, category?: VATCategory): { start: Date; end: Date } {
+  const sars = period.match(/^(\d{4})(0[1-9]|1[0-2])$/);
+  if (sars) {
+    if (!category) {
+      throw new Error(`Tax period "${period}" needs a VAT category (A, B, C, D or E) to know its length`);
+    }
+    const year = parseInt(sars[1], 10);
+    const endMonth = parseInt(sars[2], 10); // 1-12, the month the period ends in
+    if (category === 'A' && endMonth % 2 === 0) {
+      throw new Error(`Category A tax periods end in odd months; "${period}" ends in an even month`);
+    }
+    if (category === 'B' && endMonth % 2 === 1) {
+      throw new Error(`Category B tax periods end in even months; "${period}" ends in an odd month`);
+    }
+    const end = new Date(Date.UTC(year, endMonth, 1)); // first day after the period (exclusive)
+    const start = new Date(Date.UTC(year, endMonth - CATEGORY_MONTHS[category], 1));
+    return { start, end };
+  }
+
   const match = period.match(/^(\d{4})-Q([1-4])$/);
   if (!match) {
-    throw new Error(`Invalid period format: "${period}" (expected YYYY-QN, e.g. 2026-Q3)`);
+    throw new Error(`Invalid period format: "${period}" (expected a SARS tax period YYYYMM with a VAT category, or YYYY-QN)`);
   }
   const year = parseInt(match[1], 10);
   const quarter = parseInt(match[2], 10);
@@ -31,7 +64,7 @@ export interface TransactionSetIssue {
  * schema validation (Zod) — it's cross-transaction and period-aware,
  * which a per-field schema can't express.
  */
-export function validateTransactionSet(transactions: Transaction[], period: string): TransactionSetIssue[] {
+export function validateTransactionSet(transactions: Transaction[], period: string, category?: VATCategory): TransactionSetIssue[] {
   const issues: TransactionSetIssue[] = [];
 
   const seenIds = new Set<string>();
@@ -44,8 +77,13 @@ export function validateTransactionSet(transactions: Transaction[], period: stri
 
   let boundary: { start: Date; end: Date };
   try {
-    boundary = periodBoundary(period);
-  } catch {
+    boundary = periodBoundary(period, category);
+  } catch (err) {
+    // A SARS tax period that doesn't fit its category is a real problem with the request.
+    if (/^\d{6}$/.test(period)) {
+      issues.push({ transactionId: '*', message: (err as Error).message });
+      return issues;
+    }
     // Malformed period is already caught by the Zod regex upstream of this call
     // in normal API usage; if it somehow gets here, skip the date-range check
     // rather than throwing and losing the duplicate-ID findings above.
