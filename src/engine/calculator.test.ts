@@ -253,8 +253,8 @@ describe('VATCalculator.calculateVATPosition — rounding and precision', () => 
   });
 });
 
-describe('VATCalculator.mapToVAT201', () => {
-  it('maps a full calculation (including previously-hardcoded boxes) to the correct SARS boxes', () => {
+describe('VATCalculator.mapToVAT201 (SARS GEN-ELEC-04-G01 rev 11 field numbers)', () => {
+  it('maps a full calculation to the real SARS VAT201 field numbers', () => {
     const calculation = makeCalculation({
       totalSupplies: 10000,
       totalSuppliesVAT: 1500,
@@ -265,28 +265,94 @@ describe('VATCalculator.mapToVAT201', () => {
       totalExports: 1000,
       exemptSupplies: 400,
       capitalGoods: 20000,
+      capitalGoodsVAT: 3000,
       badDebtAllowance: 50,
       vatRecoveryAdjustment: 25,
       vatPayable: 1450,
-      vatRecoverable: 1075,
-      netVAT: 375
+      vatRecoverable: 4075,
+      netVAT: -2625
     });
 
-    const vat201 = calculator.mapToVAT201(calculation);
+    const f = calculator.mapToVAT201(calculation);
 
-    expect(vat201.box1).toBe(10000);
-    expect(vat201.box2).toBe(400);
-    expect(vat201.box3).toBe(1500);
-    expect(vat201.box4).toBe(750);
-    expect(vat201.box5).toBe(1075);
-    expect(vat201.box7).toBe(375);
-    expect(vat201.box8).toBe(2000);
-    expect(vat201.box9).toBe(1000);
-    expect(vat201.box10).toBe(20000);
-    expect(vat201.box11).toBe(50);
-    expect(vat201.box12).toBe(25);
-    expect(vat201.box13).toBe(1000);
-    expect(vat201.box14).toBe(11400);
+    expect(f.field1).toBe(11500); // VAT-inclusive standard-rated supplies
+    expect(f.field1A).toBe(0);
+    expect(f.field2).toBe(0);
+    expect(f.field2A).toBe(1000); // exported goods
+    expect(f.field3).toBe(400); // exempt
+    expect(f.field4).toBe(1500);
+    expect(f.field13).toBe(1500); // total output tax, bad debts NOT netted here
+    expect(f.field14).toBe(3000); // capital goods supplied to you
+    expect(f.field14A).toBe(0);
+    expect(f.field15).toBe(750); // other goods and services
+    expect(f.field15A).toBe(300); // other goods imported
+    expect(f.field17).toBe(50); // bad debts claimed as input tax
+    expect(f.field18).toBe(25); // other
+    expect(f.field19).toBe(4125);
+    expect(f.field20).toBe(-2625); // agrees with engine netVAT
+    for (const k of ['field5', 'field6', 'field7', 'field8', 'field9', 'field10', 'field11', 'field12', 'field16'] as const) {
+      expect(f[k]).toBe(0);
+    }
+    expect(Object.keys(f).some((k) => k.startsWith('box'))).toBe(false);
+  });
+
+  it('golden case steelbuild-africa-202606: fields 1, 4, 13, 15, 15A, 19 and 20 match the filed return', () => {
+    const result = calculator.calculateVATPosition([
+      makeTx({ type: TransactionType.TAXABLE_SALE, amount: 434782.61, vatAmount: 65217.39 }),
+      makeTx({ type: TransactionType.IMPORT, amount: 276556.50, vatAmount: 41483.475 }),
+      makeTx({ type: TransactionType.TAXABLE_PURCHASE, amount: 6500.00, vatAmount: 975.00 }),
+      makeTx({ type: TransactionType.TAXABLE_PURCHASE, amount: 131000.00, vatAmount: 19650.00 })
+    ]);
+    const f = calculator.mapToVAT201(result);
+    expect(f.field1).toBe(500000);
+    expect(f.field4).toBe(65217.39);
+    expect(f.field13).toBe(65217.39);
+    expect(f.field15).toBe(20625);
+    expect(f.field15A).toBe(41483.48);
+    expect(f.field19).toBe(62108.48);
+    expect(f.field20).toBe(3108.91);
+    const checks = calculator.checkVAT201Fields(f, result);
+    expect(checks.errors).toHaveLength(0);
+    expect(checks.warnings.some((w) => w.includes('customs code'))).toBe(true);
+  });
+});
+
+describe('VATCalculator.checkVAT201Fields', () => {
+  const base = () => calculator.mapToVAT201(makeCalculation({ totalSupplies: 1000, totalSuppliesVAT: 150, vatPayable: 150, netVAT: 150 }));
+
+  it('passes a clean standard-rated return with no errors or warnings', () => {
+    const checks = calculator.checkVAT201Fields(base());
+    expect(checks.errors).toHaveLength(0);
+    expect(checks.warnings).toHaveLength(0);
+  });
+
+  it('flags field 4 that is not 15/115 of field 1', () => {
+    const f = { ...base(), field4: 100, field13: 100, field20: 100 };
+    const checks = calculator.checkVAT201Fields(f);
+    expect(checks.errors).toHaveLength(0);
+    expect(checks.warnings.some((w) => w.startsWith('Field 4 '))).toBe(true);
+  });
+
+  it('flags broken totals in fields 13, 19 and 20', () => {
+    const f = { ...base(), field13: 999, field19: 5, field20: 1 };
+    const checks = calculator.checkVAT201Fields(f);
+    expect(checks.errors.some((e) => e.startsWith('Field 13'))).toBe(true);
+    expect(checks.errors.some((e) => e.startsWith('Field 19'))).toBe(true);
+    expect(checks.errors.some((e) => e.startsWith('Field 20'))).toBe(true);
+  });
+
+  it('flags field 20 that disagrees with the engine net VAT', () => {
+    const calc = makeCalculation({ totalSupplies: 1000, totalSuppliesVAT: 150, netVAT: 140 });
+    const checks = calculator.checkVAT201Fields(calculator.mapToVAT201(calc), calc);
+    expect(checks.errors.some((e) => e.includes('calculated net VAT'))).toBe(true);
+  });
+
+  it('warns on refunds, bad debts and exports', () => {
+    const f = calculator.mapToVAT201(makeCalculation({ totalExports: 5000, totalAcquisitionsVAT: 300, badDebtAllowance: 20, netVAT: -320 }));
+    const checks = calculator.checkVAT201Fields(f);
+    expect(checks.warnings.some((w) => w.includes('refund'))).toBe(true);
+    expect(checks.warnings.some((w) => w.includes('invoice basis'))).toBe(true);
+    expect(checks.warnings.some((w) => w.includes('2A'))).toBe(true);
   });
 });
 
@@ -384,10 +450,17 @@ describe('VATCalculator — end-to-end realistic period', () => {
     expect(result.netVAT).toBe(6000);
 
     const vat201 = calculator.mapToVAT201(result);
-    expect(vat201.box7).toBe(6000);
-    expect(vat201.box9).toBe(40000);
-    expect(vat201.box10).toBe(60000);
-    expect(vat201.box2).toBe(10000);
+    expect(vat201.field1).toBe(230000);
+    expect(vat201.field2A).toBe(40000);
+    expect(vat201.field3).toBe(10000);
+    expect(vat201.field13).toBe(30000);
+    expect(vat201.field14).toBe(9000);
+    expect(vat201.field15).toBe(12000);
+    expect(vat201.field15A).toBe(2250);
+    expect(vat201.field17).toBe(750);
+    expect(vat201.field19).toBe(24000);
+    expect(vat201.field20).toBe(6000);
+    expect(calculator.checkVAT201Fields(vat201, result).errors).toHaveLength(0);
 
     const compliance = calculator.validateCompliance(result);
     expect(compliance.valid).toBe(true);
@@ -419,6 +492,42 @@ describe('periodBoundary', () => {
     expect(() => periodBoundary('not-a-period')).toThrow(/Invalid period format/);
     expect(() => periodBoundary('2026-Q5')).toThrow(/Invalid period format/);
     expect(() => periodBoundary('26-Q1')).toThrow(/Invalid period format/);
+  });
+});
+
+describe('periodBoundary — SARS tax periods by VAT category', () => {
+  it('Category B 202606 covers 1 May to 30 June 2026 (the Steelbuild golden-case period)', () => {
+    expect(periodBoundary('202606', 'B')).toEqual({
+      start: new Date(Date.UTC(2026, 4, 1)),
+      end: new Date(Date.UTC(2026, 6, 1))
+    });
+  });
+  it('Category A 202601 covers 1 December 2025 to 31 January 2026', () => {
+    expect(periodBoundary('202601', 'A')).toEqual({
+      start: new Date(Date.UTC(2025, 11, 1)),
+      end: new Date(Date.UTC(2026, 1, 1))
+    });
+  });
+  it('Category C is one month, D six months, E twelve months', () => {
+    expect(periodBoundary('202611', 'C').start).toEqual(new Date(Date.UTC(2026, 10, 1)));
+    expect(periodBoundary('202608', 'D').start).toEqual(new Date(Date.UTC(2026, 2, 1)));
+    expect(periodBoundary('202602', 'E').start).toEqual(new Date(Date.UTC(2025, 2, 1)));
+  });
+  it('rejects a Category A period ending in an even month and B in an odd month', () => {
+    expect(() => periodBoundary('202606', 'A')).toThrow(/odd months/);
+    expect(() => periodBoundary('202605', 'B')).toThrow(/even months/);
+  });
+  it('requires a category for a YYYYMM period', () => {
+    expect(() => periodBoundary('202606')).toThrow(/VAT category/);
+  });
+  it('validateTransactionSet flags a transaction outside a Category B period and reports a period/category clash', () => {
+    const inside = makeTx({ type: TransactionType.TAXABLE_SALE, amount: 100, vatAmount: 15, date: new Date('2026-05-31T00:00:00Z') });
+    const outside = makeTx({ type: TransactionType.TAXABLE_SALE, amount: 100, vatAmount: 15, date: new Date('2026-04-30T00:00:00Z') });
+    const issues = validateTransactionSet([inside, outside], '202606', 'B');
+    expect(issues).toHaveLength(1);
+    expect(issues[0].transactionId).toBe(outside.id);
+    const clash = validateTransactionSet([inside], '202606', 'A');
+    expect(clash[0].message).toMatch(/odd months/);
   });
 });
 

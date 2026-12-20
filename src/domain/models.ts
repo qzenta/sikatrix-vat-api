@@ -63,25 +63,43 @@ export const VATCalculationSchema = z.object({
   netVAT: z.number()
 });
 
+// Field numbers follow SARS GEN-ELEC-04-G01 "Guide to completing the Value-Added
+// Tax (VAT201) Return", revision 11, effective 12 May 2025. See docs/VAT201-FIELD-MAP.md.
+// Fields 5-11 (accommodation, change in use) and 21-38 (diesel) are not modelled yet
+// and are always 0 / omitted.
+const money = z.number();
 export const VAT201FieldSetSchema = z.object({
-  box1: z.number().describe('Taxable supplies (15%)'),
-  box2: z.number().describe('Exempt supplies'),
-  box3: z.number().describe('VAT on taxable supplies'),
-  box4: z.number().describe('Tax on acquisitions'),
-  box5: z.number().describe('VAT recovery'),
-  box6: z.number().describe('Previous period VAT owed'),
-  box7: z.number().describe('Net VAT payable'),
-  box8: z.number().describe('Imports'),
-  box9: z.number().describe('Exports'),
-  box10: z.number().describe('Capital goods'),
-  box11: z.number().describe('Bad debt allowance'),
-  box12: z.number().describe('Adjustments'),
-  box13: z.number().describe('Zero-rated supplies'),
-  box14: z.number().describe('Total supplies')
+  field1: money.describe('Standard rate (excluding capital goods and/or services and accommodation), VAT inclusive'),
+  field1A: money.describe('Standard rate (only capital goods and/or services), VAT inclusive'),
+  field2: money.describe('Zero rate (excluding goods exported)'),
+  field2A: money.describe('Zero rate (only exported goods)'),
+  field3: money.describe('Exempt and non-supplies'),
+  field4: money.describe('Output tax on field 1'),
+  field4A: money.describe('Output tax on field 1A'),
+  field5: money.describe('Supply of accommodation exceeding 28 days (not modelled)'),
+  field6: money.describe('60% of field 5 (not modelled)'),
+  field7: money.describe('Accommodation not exceeding 28 days (not modelled)'),
+  field8: money.describe('Field 6 + field 7 (not modelled)'),
+  field9: money.describe('Output tax on field 8 (not modelled)'),
+  field10: money.describe('Change in use and export of second-hand goods (not modelled)'),
+  field11: money.describe('Output tax on field 10 (not modelled)'),
+  field12: money.describe('Other and imported services (not modelled)'),
+  field13: money.describe('Total output tax (4 + 4A + 9 + 11 + 12)'),
+  field14: money.describe('Capital goods and/or services supplied to you'),
+  field14A: money.describe('Capital goods imported by you'),
+  field15: money.describe('Other goods and/or services supplied to you (not capital goods)'),
+  field15A: money.describe('Other goods imported by you (not capital goods)'),
+  field16: money.describe('Change in use (not modelled)'),
+  field17: money.describe('Bad debts'),
+  field18: money.describe('Other'),
+  field19: money.describe('Total input tax (14 + 14A + 15 + 15A + 16 + 17 + 18)'),
+  field20: money.describe('VAT payable / refundable (field 13 - field 19); negative means a refund')
 });
 
 export const ValidateRequestSchema = z.object({
-  period: z.string().regex(/^\d{4}-Q[1-4]$/),
+  // SARS tax period YYYYMM (with vatCategory), or legacy calendar quarter YYYY-QN.
+  period: z.string().regex(/^(\d{4}(0[1-9]|1[0-2])|\d{4}-Q[1-4])$/),
+  vatCategory: z.enum(['A', 'B', 'C', 'D', 'E']).optional(),
   transactions: z.array(TransactionSchema),
   x402PaymentHandle: z.string().optional()
 });

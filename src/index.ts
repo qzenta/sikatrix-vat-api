@@ -119,7 +119,7 @@ app.post('/validate', async (c) => {
     // Cross-transaction checks: duplicate IDs, dates outside the stated period.
     // These can't be expressed in the per-field Zod schema since they depend on
     // the whole transaction set and the period string together.
-    const setIssues = validateTransactionSet(validated.transactions, validated.period);
+    const setIssues = validateTransactionSet(validated.transactions, validated.period, validated.vatCategory);
     for (const issue of setIssues) {
       errors.push(issue.message);
     }
@@ -197,19 +197,24 @@ app.post('/prepare', async (c) => {
       }, 400);
     }
 
-    // Map to VAT 201 field set
+    // Map to the real SARS VAT201 field numbers and run the pre-submission checks
     const vat201FieldSet = calculator.mapToVAT201(request.calculation);
+    const checks = calculator.checkVAT201Fields(vat201FieldSet, request.calculation);
 
     return c.json({
-      success: true,
+      success: checks.errors.length === 0,
       data: {
         calculation: request.calculation,
         vat201FieldSet,
+        checks,
         filableFormat: {
           period: request.period,
-          boxes: vat201FieldSet
+          source: 'SARS GEN-ELEC-04-G01 rev 11 (12 May 2025)',
+          fields: vat201FieldSet
         }
       },
+      errors: checks.errors.length ? checks.errors : undefined,
+      warnings: checks.warnings.length ? checks.warnings : undefined,
       timestamp: new Date()
     });
   } catch (error) {
